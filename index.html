@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background-color: #f4f6f8;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 40px;
+      box-sizing: border-box;
+    }
+    .card {
+      background: #ffffff;
+      border-radius: 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+      padding: 60px 40px;
+      max-width: 900px; /* Expands width across screen */
+      width: 100%;
+      text-align: center;
+    }
+    .badge {
+      display: inline-block;
+      padding: 10px 24px;
+      border-radius: 30px;
+      font-size: 1.25rem; /* Larger badge text */
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-bottom: 30px;
+    }
+    .simple-badge { background-color: #e3f2fd; color: #1976d2; }
+    .deep-badge { background-color: #f3e5f5; color: #7b1fa2; }
+    .weekend-badge { background-color: #eee; color: #616161; }
+    
+    .question-text {
+      font-size: 2.75rem; /* Prominent question text */
+      font-weight: 600;
+      color: #222222;
+      line-height: 1.4;
+      margin: 0 0 20px 0;
+    }
+    .date-text {
+      font-size: 1.2rem; /* Larger date text */
+      color: #777777;
+      margin-top: 30px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="card">
+  <div id="badge" class="badge">Loading...</div>
+  <p id="question" class="question-text">Fetching today's question from Google Sheets...</p>
+  <div id="date" class="date-text"></div>
+</div>
+
+<script>
+  // -------------------------------------------------------------
+  // REPLACE THIS WITH YOUR ACTUAL GOOGLE SPREADSHEET ID
+  // -------------------------------------------------------------
+  const SPREADSHEET_ID = "1-hbzO7nTR5uFbQkaHlkyJSeR1oEtY1YjOdpIYmUhvu0";
+
+  // Set reference start date (Question #1 began on this date)
+  const START_DATE = new Date("2026-08-18T00:00:00");
+
+  function getEligibleDayCounts(startDate, targetDate) {
+    let simpleCount = 0;
+    let deepCount = 0;
+
+    let current = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+    const end = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
+
+    while (current < end) {
+      const day = current.getDay();
+      if (day >= 1 && day <= 4) {
+        simpleCount++;
+      } else if (day === 5) {
+        deepCount++;
+      }
+      current.setDate(current.getDate() + 1);
+    }
+
+    return { simpleCount, deepCount };
+  }
+
+  // Parses public Google Sheet CSV tab data into a clean array of text lines
+  async function fetchQuestionsFromSheet(sheetName) {
+    const url = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`;
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch tab "${sheetName}". Ensure the sheet is Published to Web.`);
+    }
+    const text = await response.text();
+    
+    // Split CSV into non-empty rows and strip surrounding quotes
+    return text
+      .split("\n")
+      .map(row => row.replace(/^"|"$/g, '').trim())
+      .filter(row => row.length > 0);
+  }
+
+  async function displayQuestion() {
+    const badgeEl = document.getElementById("badge");
+    const questionEl = document.getElementById("question");
+    const dateEl = document.getElementById("date");
+
+    try {
+      const today = new Date();
+      const dayOfWeek = today.getDay();
+
+      const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+      dateEl.innerText = today.toLocaleDateString(undefined, options);
+
+      const counts = getEligibleDayCounts(START_DATE, today);
+
+      if (dayOfWeek >= 1 && dayOfWeek <= 4) {
+        // Mon-Thu: Fetch from "Simple" tab
+        const simpleQuestions = await fetchQuestionsFromSheet("Simple");
+        const index = counts.simpleCount % simpleQuestions.length;
+        badgeEl.innerText = `Quick Question #${index + 1}`;
+        badgeEl.className = "badge simple-badge";
+        questionEl.innerText = simpleQuestions[index] || "No simple question found at this index.";
+
+      } else if (dayOfWeek === 5) {
+        // Friday: Fetch from "Deeper" tab
+        const deeperQuestions = await fetchQuestionsFromSheet("Deeper");
+        const index = counts.deepCount % deeperQuestions.length;
+        badgeEl.innerText = `Friday Deep Reflection Question #${index + 1}`;
+        badgeEl.className = "badge deep-badge";
+        questionEl.innerText = deeperQuestions[index] || "No deeper question found at this index.";
+
+      } else {
+        // Weekend
+        badgeEl.innerText = "Weekend";
+        badgeEl.className = "badge weekend-badge";
+        questionEl.innerText = "Have a great weekend! Check back on Monday for a new question.";
+      }
+    } catch (err) {
+      badgeEl.innerText = "Error";
+      badgeEl.className = "badge weekend-badge";
+      questionEl.innerText = "Unable to load questions. " + err.message;
+    }
+  }
+
+  displayQuestion();
+</script>
+
+</body>
+</html>

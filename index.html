@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <title>Attendance Question</title>
   <style>
     body {
       font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -19,7 +20,7 @@
       border-radius: 20px;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
       padding: 60px 40px;
-      max-width: 900px; /* Expands width across screen */
+      max-width: 900px;
       width: 100%;
       text-align: center;
     }
@@ -27,7 +28,7 @@
       display: inline-block;
       padding: 10px 24px;
       border-radius: 30px;
-      font-size: 1.25rem; /* Larger badge text */
+      font-size: 1.25rem;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 1px;
@@ -36,16 +37,18 @@
     .simple-badge { background-color: #e3f2fd; color: #1976d2; }
     .deep-badge { background-color: #f3e5f5; color: #7b1fa2; }
     .weekend-badge { background-color: #eee; color: #616161; }
+    .holiday-badge { background-color: #fff3e0; color: #e65100; }
+    .specific-badge { background-color: #e8f5e9; color: #2e7d32; }
     
     .question-text {
-      font-size: 2.75rem; /* Prominent question text */
+      font-size: 2.75rem;
       font-weight: 600;
       color: #222222;
       line-height: 1.4;
       margin: 0 0 20px 0;
     }
     .date-text {
-      font-size: 1.2rem; /* Larger date text */
+      font-size: 1.2rem;
       color: #777777;
       margin-top: 30px;
     }
@@ -55,20 +58,50 @@
 
 <div class="card">
   <div id="badge" class="badge">Loading...</div>
-  <p id="question" class="question-text">Fetching today's question from Google Sheets...</p>
+  <p id="question" class="question-text">Fetching today's question...</p>
   <div id="date" class="date-text"></div>
 </div>
 
 <script>
   // -------------------------------------------------------------
-  // REPLACE THIS WITH YOUR ACTUAL GOOGLE SPREADSHEET ID
+  // REPLACE WITH YOUR GOOGLE SPREADSHEET ID
   // -------------------------------------------------------------
   const SPREADSHEET_ID = "1-hbzO7nTR5uFbQkaHlkyJSeR1oEtY1YjOdpIYmUhvu0";
 
-  // Set reference start date (Question #1 began on this date)
-  const START_DATE = new Date("2026-08-18T00:00:00");
+  const DEFAULT_START_DATE = new Date("2026-01-01T00:00:00");
 
-  function getEligibleDayCounts(startDate, targetDate) {
+  function parseDateString(dateStr) {
+    if (!dateStr) return null;
+    const cleanStr = dateStr.toString().trim();
+    
+    if (cleanStr.includes('-')) {
+      const parts = cleanStr.split('-');
+      if (parts.length === 3) {
+        return new Date(parts[0], parts[1] - 1, parts[2]);
+      }
+    }
+    
+    if (cleanStr.includes('/')) {
+      const parts = cleanStr.split('/');
+      if (parts.length === 3) {
+        let year = parseInt(parts[2], 10);
+        if (year < 100) year += 2000;
+        return new Date(year, parts[0] - 1, parts[1]);
+      }
+    }
+    
+    const parsed = new Date(cleanStr);
+    return isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  function isSameDay(d1, d2) {
+    return d1.getFullYear() === d2.getFullYear() &&
+           d1.getMonth() === d2.getMonth() &&
+           d1.getDate() === d2.getDate();
+  }
+
+  // Calculates day counts while skipping holidays AND override dates
+  function getEligibleDayCounts(startDate, targetDate, holidayDates, specificDates) {
     let simpleCount = 0;
     let deepCount = 0;
 
@@ -76,11 +109,17 @@
     const end = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
 
     while (current < end) {
-      const day = current.getDay();
-      if (day >= 1 && day <= 4) {
-        simpleCount++;
-      } else if (day === 5) {
-        deepCount++;
+      const isHoliday = holidayDates.some(h => isSameDay(h, current));
+      const isSpecific = specificDates.some(s => isSameDay(s, current));
+      
+      // Only advance the sequence counters if it was a normal school day
+      if (!isHoliday && !isSpecific) {
+        const day = current.getDay();
+        if (day >= 1 && day <= 4) {
+          simpleCount++;
+        } else if (day === 5) {
+          deepCount++;
+        }
       }
       current.setDate(current.getDate() + 1);
     }
@@ -88,20 +127,67 @@
     return { simpleCount, deepCount };
   }
 
-  // Parses public Google Sheet CSV tab data into a clean array of text lines
+  async function fetchStartDateFromSheet() {
+    try {
+      const url = `https://opensheet.elk.sh/${SPREADSHEET_ID}/Config`;
+      const response = await fetch(url);
+      if (!response.ok) return DEFAULT_START_DATE;
+      
+      const data = await response.json();
+      if (data.length > 0) {
+        const rawDate = data[0].StartDate || data[0].startdate || Object.values(data[0])[0];
+        const parsed = parseDateString(rawDate);
+        if (parsed) return parsed;
+      }
+    } catch (e) {
+      console.warn("Could not read start date from Config tab.", e);
+    }
+    return DEFAULT_START_DATE;
+  }
+
+  async function fetchHolidaysFromSheet() {
+    try {
+      const url = `https://opensheet.elk.sh/${SPREADSHEET_ID}/Holidays`;
+      const response = await fetch(url);
+      if (!response.ok) return [];
+      
+      const data = await response.json();
+      return data.map(row => ({
+        date: parseDateString(row.Date || row.date),
+        reason: row.Reason || row.reason || ""
+      })).filter(h => h.date !== null);
+    } catch (e) {
+      console.warn("Could not read Holidays tab.", e);
+      return [];
+    }
+  }
+
+  async function fetchSpecificQuestionsFromSheet() {
+    try {
+      const url = `https://opensheet.elk.sh/${SPREADSHEET_ID}/Specific`;
+      const response = await fetch(url);
+      if (!response.ok) return [];
+      
+      const data = await response.json();
+      return data.map(row => ({
+        date: parseDateString(row.Date || row.date),
+        question: row.Question || row.question || "",
+        category: row.Category || row.category || "Special Question"
+      })).filter(s => s.date !== null && s.question.trim().length > 0);
+    } catch (e) {
+      console.warn("Could not read Specific tab.", e);
+      return [];
+    }
+  }
+
   async function fetchQuestionsFromSheet(sheetName) {
-    const url = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`;
+    const url = `https://opensheet.elk.sh/${SPREADSHEET_ID}/${encodeURIComponent(sheetName)}`;
     const response = await fetch(url);
     if (!response.ok) {
-      throw new Error(`Failed to fetch tab "${sheetName}". Ensure the sheet is Published to Web.`);
+      throw new Error(`Failed to load sheet tab "${sheetName}". Ensure your sheet is public.`);
     }
-    const text = await response.text();
-    
-    // Split CSV into non-empty rows and strip surrounding quotes
-    return text
-      .split("\n")
-      .map(row => row.replace(/^"|"$/g, '').trim())
-      .filter(row => row.length > 0);
+    const data = await response.json();
+    return data.map(row => Object.values(row)[0]).filter(q => q && q.toString().trim().length > 0);
   }
 
   async function displayQuestion() {
@@ -116,34 +202,62 @@
       const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
       dateEl.innerText = today.toLocaleDateString(undefined, options);
 
-      const counts = getEligibleDayCounts(START_DATE, today);
+      // Load config, holidays, and specific questions
+      const startDate = await fetchStartDateFromSheet();
+      const holidays = await fetchHolidaysFromSheet();
+      const holidayDates = holidays.map(h => h.date);
+
+      const specificQuestions = await fetchSpecificQuestionsFromSheet();
+      const specificDates = specificQuestions.map(s => s.date);
+
+      // 1. Priority check: Is today a holiday?
+      const todayHoliday = holidays.find(h => isSameDay(h.date, today));
+      if (todayHoliday) {
+        badgeEl.innerText = "No School Today";
+        badgeEl.className = "badge holiday-badge";
+        const reasonText = todayHoliday.reason ? ` (${todayHoliday.reason})` : "";
+        questionEl.innerText = `No school today!${reasonText} Enjoy your day off.`;
+        return;
+      }
+
+      // 2. Priority check: Is there a specific question scheduled for today?
+      const todaySpecific = specificQuestions.find(s => isSameDay(s.date, today));
+      if (todaySpecific) {
+        badgeEl.innerText = todaySpecific.category;
+        badgeEl.className = "badge specific-badge";
+        questionEl.innerText = todaySpecific.question;
+        return;
+      }
+
+      // 3. Weekend check
+      if (dayOfWeek === 0 || dayOfWeek === 6) {
+        badgeEl.innerText = "Weekend";
+        badgeEl.className = "badge weekend-badge";
+        questionEl.innerText = "Have a great weekend! Check back on Monday for a new question.";
+        return;
+      }
+
+      // 4. Regular sequence (calculates indexes while skipping holiday AND specific override dates)
+      const counts = getEligibleDayCounts(startDate, today, holidayDates, specificDates);
 
       if (dayOfWeek >= 1 && dayOfWeek <= 4) {
-        // Mon-Thu: Fetch from "Simple" tab
         const simpleQuestions = await fetchQuestionsFromSheet("Simple");
         const index = counts.simpleCount % simpleQuestions.length;
-        badgeEl.innerText = `Quick Question #${index + 1}`;
+        badgeEl.innerText = `Attendance Question #${index + 1}`;
         badgeEl.className = "badge simple-badge";
-        questionEl.innerText = simpleQuestions[index] || "No simple question found at this index.";
+        questionEl.innerText = simpleQuestions[index] || "No simple question found.";
 
       } else if (dayOfWeek === 5) {
-        // Friday: Fetch from "Deeper" tab
         const deeperQuestions = await fetchQuestionsFromSheet("Deeper");
         const index = counts.deepCount % deeperQuestions.length;
         badgeEl.innerText = `Friday Deep Reflection Question #${index + 1}`;
         badgeEl.className = "badge deep-badge";
-        questionEl.innerText = deeperQuestions[index] || "No deeper question found at this index.";
-
-      } else {
-        // Weekend
-        badgeEl.innerText = "Weekend";
-        badgeEl.className = "badge weekend-badge";
-        questionEl.innerText = "Have a great weekend! Check back on Monday for a new question.";
+        questionEl.innerText = deeperQuestions[index] || "No deeper question found.";
       }
     } catch (err) {
       badgeEl.innerText = "Error";
       badgeEl.className = "badge weekend-badge";
-      questionEl.innerText = "Unable to load questions. " + err.message;
+      questionEl.innerText = err.message;
     }
   }
 
